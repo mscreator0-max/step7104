@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>K8s Volume Binding Lifecycle</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        svg * { transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
+        .hidden-el { opacity: 0; transform: translateY(-20px); }
+        .visible-el { opacity: 1; transform: translateY(0); }
+        
+        @keyframes scan {
+            0% { stroke-dashoffset: 20; opacity: 0.5; }
+            50% { opacity: 1; }
+            100% { stroke-dashoffset: 0; opacity: 0.5; }
+        }
+        .scanning-line { stroke: #eab308; stroke-width: 3; stroke-dasharray: 10 10; animation: scan 1s linear infinite; }
+        .bound-line { stroke: #22c55e; stroke-width: 4; stroke-dasharray: 0; }
+        .mount-line { stroke: #3b82f6; stroke-width: 4; stroke-dasharray: 0; }
+        
+        .status-badge { transition: all 0.3s; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen flex items-center justify-center p-6 font-sans">
+
+    <div class="max-w-4xl w-full bg-white rounded-3xl shadow-xl overflow-hidden border border-slate-200">
+        <div class="bg-indigo-900 text-white p-6 flex justify-between items-center">
+            <div>
+                <h1 class="text-2xl font-bold">스토리지 바인딩 & 마운트 과정 (Step 8~9)</h1>
+                <p class="text-indigo-200 text-sm">PV 생성부터 PVC 바인딩, 파드 마운트까지의 라이프사이클</p>
+            </div>
+        </div>
+
+        <div class="flex justify-center gap-4 p-5 bg-slate-50 border-b border-slate-200">
+            <button id="btn-1" onclick="step1()" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md transition-all">1. PV 생성 (Step 8)</button>
+            <button id="btn-2" onclick="step2()" class="px-5 py-2 bg-slate-200 text-slate-400 font-bold rounded-lg transition-all cursor-not-allowed" disabled>2. PVC 생성 (Step 8)</button>
+            <button id="btn-3" onclick="step3()" class="px-5 py-2 bg-slate-200 text-slate-400 font-bold rounded-lg transition-all cursor-not-allowed" disabled>3. MySQL 배포 (Step 9)</button>
+            <button onclick="resetAll()" class="px-5 py-2 bg-white border border-slate-300 text-slate-600 font-bold rounded-lg hover:bg-slate-100 transition-all ml-4">초기화</button>
+        </div>
+
+        <div class="p-8 flex justify-center bg-white relative">
+            <svg width="600" height="400" viewBox="0 0 600 400">
+                <defs>
+                    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#22c55e" /></marker>
+                    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#3b82f6" /></marker>
+                </defs>
+
+                <rect x="150" y="320" width="300" height="60" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2" />
+                <text x="300" y="355" text-anchor="middle" font-weight="bold" fill="#64748b">Worker Node 물리 디스크 (/data1)</text>
+
+                <g id="el-pv" class="hidden-el">
+                    <line x1="300" y1="280" x2="300" y2="320" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 4" />
+                    <rect x="200" y="220" width="200" height="60" rx="10" fill="#fff" stroke="#8b5cf6" stroke-width="3" />
+                    <text x="300" y="245" text-anchor="middle" font-weight="bold" fill="#7c3aed">PersistentVolume (PV)</text>
+                    <text x="300" y="265" text-anchor="middle" font-size="12" fill="#8b5cf6">Capacity: 10Gi | RWO</text>
+                    <rect id="pv-status-bg" x="410" y="235" width="70" height="25" rx="12" fill="#fef08a" />
+                    <text id="pv-status-txt" x="445" y="252" text-anchor="middle" font-size="11" font-weight="bold" fill="#a16207">Available</text>
+                </g>
+
+                <line id="line-bind" x1="300" y1="120" x2="300" y2="220" class="hidden-el" />
+
+                <g id="el-pvc" class="hidden-el">
+                    <rect x="200" y="120" width="200" height="60" rx="10" fill="#fff" stroke="#a855f7" stroke-width="3" stroke-dasharray="6 6" />
+                    <text x="300" y="145" text-anchor="middle" font-weight="bold" fill="#9333ea">PVC (스토리지 요청서)</text>
+                    <text x="300" y="165" text-anchor="middle" font-size="12" fill="#a855f7">Request: 10Gi</text>
+                    <rect id="pvc-status-bg" x="410" y="135" width="70" height="25" rx="12" fill="#e2e8f0" />
+                    <text id="pvc-status-txt" x="445" y="152" text-anchor="middle" font-size="11" font-weight="bold" fill="#64748b">Pending</text>
+                </g>
+
+                <line id="line-mount" x1="300" y1="20" x2="300" y2="120" class="hidden-el" />
+
+                <g id="el-pod" class="hidden-el">
+                    <rect x="200" y="20" width="200" height="60" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="3" />
+                    <text x="300" y="45" text-anchor="middle" font-weight="bold" fill="#2563eb">MySQL Pod (Step 9)</text>
+                    <text x="300" y="65" text-anchor="middle" font-size="12" fill="#3b82f6">VolumeMounts: /var/lib/mysql</text>
+                </g>
+            </svg>
+        </div>
+
+        <div id="log-box" class="bg-slate-900 p-6 font-mono text-sm text-green-400 min-h-[100px]">
+            <div class="text-slate-400">// 클러스터 준비 완료. 위 버튼을 순서대로 클릭하세요.</div>
+        </div>
+    </div>
+
+    <script>
+        function enableBtn(id) {
+            const btn = document.getElementById(id);
+            btn.disabled = false;
+            btn.className = "px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md transition-all";
+        }
+        function disableBtn(id) {
+            const btn = document.getElementById(id);
+            btn.disabled = true;
+            btn.className = "px-5 py-2 bg-slate-200 text-slate-400 font-bold rounded-lg transition-all cursor-not-allowed";
+        }
+
+        function resetAll() {
+            document.getElementById('el-pv').classList.replace('visible-el', 'hidden-el');
+            document.getElementById('el-pvc').classList.replace('visible-el', 'hidden-el');
+            document.getElementById('el-pod').classList.replace('visible-el', 'hidden-el');
+            
+            const lb = document.getElementById('line-bind');
+            lb.classList.remove('visible-el', 'scanning-line', 'bound-line'); lb.classList.add('hidden-el');
+            lb.removeAttribute('marker-end');
+
+            const lm = document.getElementById('line-mount');
+            lm.classList.remove('visible-el', 'mount-line'); lm.classList.add('hidden-el');
+            lm.removeAttribute('marker-end');
+
+            document.getElementById('pv-status-bg').setAttribute('fill', '#fef08a');
+            document.getElementById('pv-status-txt').textContent = "Available";
+            document.getElementById('pv-status-txt').setAttribute('fill', '#a16207');
+
+            document.getElementById('pvc-status-bg').setAttribute('fill', '#e2e8f0');
+            document.getElementById('pvc-status-txt').textContent = "Pending";
+            document.getElementById('pvc-status-txt').setAttribute('fill', '#64748b');
+
+            document.getElementById('log-box').innerHTML = "<div class='text-slate-400'>// 클러스터 준비 완료. 위 버튼을 순서대로 클릭하세요.</div>";
+            
+            enableBtn('btn-1'); disableBtn('btn-2'); disableBtn('btn-3');
+        }
+
+        function step1() {
+            disableBtn('btn-1');
+            document.getElementById('el-pv').classList.replace('hidden-el', 'visible-el');
+            document.getElementById('log-box').innerHTML = "$ kubectl apply -f pv.yaml<br><span class='text-yellow-300'>[PV 생성] 노드의 물리 디스크를 쿠버네티스의 자원(10Gi)으로 등록했습니다. 누군가 사용해주길 기다리는 Available 상태입니다.</span>";
+            setTimeout(() => enableBtn('btn-2'), 1000);
+        }
+
+        function step2() {
+            disableBtn('btn-2');
+            document.getElementById('el-pvc').classList.replace('hidden-el', 'visible-el');
+            const line = document.getElementById('line-bind');
+            line.classList.replace('hidden-el', 'visible-el');
+            line.classList.add('scanning-line');
+            
+            document.getElementById('log-box').innerHTML = "$ kubectl apply -f pvc.yaml<br><span class='text-blue-300'>[PVC 생성] '10Gi 용량'을 요구하는 요청서(PVC)를 발행했습니다. 쿠버네티스가 조건에 맞는 PV를 스캔합니다...</span>";
+
+            // 바인딩 애니메이션 (2초 후)
+            setTimeout(() => {
+                line.classList.replace('scanning-line', 'bound-line');
+                line.setAttribute('marker-end', 'url(#arrow-green)');
+                
+                document.getElementById('pvc-status-bg').setAttribute('fill', '#bbf7d0');
+                document.getElementById('pvc-status-txt').textContent = "Bound";
+                document.getElementById('pvc-status-txt').setAttribute('fill', '#166534');
+
+                document.getElementById('pv-status-bg').setAttribute('fill', '#bbf7d0');
+                document.getElementById('pv-status-txt').textContent = "Bound";
+                document.getElementById('pv-status-txt').setAttribute('fill', '#166534');
+
+                document.getElementById('log-box').innerHTML += "<br><span class='text-green-400 font-bold'>[Binding 성공] 요구사항에 맞는 PV를 찾아 서로 영구적으로 연결(Bound) 되었습니다.</span>";
+                
+                enableBtn('btn-3');
+            }, 2000);
+        }
+
+        function step3() {
+            disableBtn('btn-3');
+            document.getElementById('el-pod').classList.replace('hidden-el', 'visible-el');
+            const line = document.getElementById('line-mount');
+            line.classList.replace('hidden-el', 'visible-el');
+            line.classList.add('mount-line');
+            line.setAttribute('marker-end', 'url(#arrow-blue)');
+
+            document.getElementById('log-box').innerHTML = "$ kubectl apply -f mysql-deployment.yaml<br><span class='text-indigo-300 font-bold'>[Pod 마운트] MySQL 컨테이너가 생성되며 바인딩된 PVC를 가져다 씁니다. 이제 파드 내부의 데이터는 물리 디스크에 안전하게 기록됩니다!</span>";
+        }
+    </script>
+</body>
+</html>
